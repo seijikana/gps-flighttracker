@@ -122,3 +122,15 @@ gps-tracker/
 - ADS-B受信感度・アンテナ設置場所の検討
 - cariotダッシュボードとの統合タイミング・方法（今回は分離設計のみ用意し、統合は別途判断）
 - IMU振動検知の閾値（走行セッション終了判定用）の具体的なパラメータ調整
+
+## 運用メモ（raspi5-openclaw側での障害調査、2026-07-21）
+
+readsb関連の障害調査は`raspi5-openclaw`リポジトリ側の`adsb-radar-module` skillで管理しているため詳細はそちらを参照。ここでは本リポジトリのコードに影響する範囲のみ記録する。
+
+### 🟢 解決済み：readsbのログ出力過多によるディスクI/O圧迫（2026-07-21）
+
+`readsb.service`（Raspi5側、本リポジトリ外）の`ExecStart`に`--quiet`が付いておらず、受信パケットを1件ずつ標準出力（→journald）に出力し続けていた。一晩の起動で1480万行、`/var/log/journal`が4GB近くまで肥大化し、ディスクI/Oを圧迫。結果としてcariotのSQLite書き込みが`disk I/O error`を起こし、SSH接続不可を含むRaspi5全体の応答性低下を招いた。以前発生していたUSB-SATAブリッジのハードウェア障害と症状が似ているが、今回は`dmesg`にブリッジ障害特有のUSBリセット多発が無く、電源(`vcgencmd get_throttled`)も正常だったため、原因がreadsbのログ出力設定であると切り分けられた。`ExecStart`に`--quiet`を追加して解消。本リポジトリのADS-B受信部分（`adsb_tracker.py`が`localhost:8080`をポーリングする構成）自体に変更は無い。
+
+### 接続情報
+- Raspi5 Tailscale IP: `100.107.149.109`（ホスト名`raspi5-1`、SSHユーザー: `pi`。旧ノード`100.64.173.46`はoffline状態でtailnet残存中）
+- リポジトリ: https://github.com/seijikana/gps-flighttracker
