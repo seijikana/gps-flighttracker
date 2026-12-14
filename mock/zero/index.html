@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SKYLIGHT · ADS-B Radar (mock)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#05090d; --panel:rgba(8,14,20,.72); --line:rgba(120,220,200,.14);
+    --ink:#d7e4ea; --mute:#6f8792; --accent:#38f2c4; --accent2:#7ad7ff; --warn:#ffb547;
+    --mono:'JetBrains Mono',ui-monospace,monospace; --sans:'Inter',system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);overflow:hidden}
+  #map{position:absolute;inset:0;background:var(--bg)}
+  .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) saturate(.28) brightness(.62) contrast(1.15)}
+  .leaflet-control-attribution{background:rgba(0,0,0,.4)!important;color:#4d5f66!important;font-size:9px}
+  .leaflet-control-attribution a{color:#5d747c!important}
+  #fx{position:absolute;inset:0;pointer-events:none;z-index:400}
+  #vignette{position:absolute;inset:0;pointer-events:none;z-index:401;
+    background:radial-gradient(ellipse at 50% 50%,transparent 45%,rgba(2,5,8,.75) 100%)}
+  #scan{position:absolute;inset:0;pointer-events:none;z-index:402;opacity:.06;
+    background:repeating-linear-gradient(0deg,#fff 0 1px,transparent 1px 3px)}
+
+  .glass{background:var(--panel);backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);
+    border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.04)}
+
+  /* header */
+  #hud{position:absolute;top:16px;left:16px;right:16px;z-index:500;display:flex;gap:12px;align-items:stretch;pointer-events:none}
+  #brand{padding:12px 16px;display:flex;align-items:center;gap:12px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent);animation:pulse 2s infinite}
+  @keyframes pulse{50%{opacity:.35}}
+  #brand b{font-weight:700;letter-spacing:.22em;font-size:13px}
+  #brand small{display:block;font-family:var(--mono);font-size:10px;color:var(--mute);letter-spacing:.08em;margin-top:2px}
+  .stats{display:flex;padding:0 6px}
+  .stat{padding:10px 16px;border-left:1px solid var(--line)}
+  .stat:first-child{border-left:0}
+  .stat label{display:block;font-size:9px;letter-spacing:.18em;color:var(--mute);text-transform:uppercase}
+  .stat span{font-family:var(--mono);font-size:18px;font-weight:500}
+  .stat span em{font-style:normal;font-size:11px;color:var(--mute);margin-left:3px}
+  #clock{margin-left:auto;padding:10px 16px;text-align:right}
+  #clock span{font-family:var(--mono);font-size:22px;font-weight:500;letter-spacing:.04em}
+  #clock label{display:block;font-size:9px;letter-spacing:.18em;color:var(--mute)}
+
+  /* list */
+  #list{position:absolute;top:96px;right:16px;bottom:16px;width:300px;z-index:500;display:flex;flex-direction:column;overflow:hidden}
+  #list h3{font-size:10px;letter-spacing:.22em;color:var(--mute);font-weight:600;padding:14px 16px 10px;display:flex;justify-content:space-between}
+  #rows{overflow-y:auto;flex:1;padding:0 6px 8px;scrollbar-width:thin;scrollbar-color:#1d2c33 transparent}
+  .row{display:grid;grid-template-columns:4px 1fr auto;gap:10px;align-items:center;padding:8px 10px;border-radius:9px;cursor:pointer;transition:background .2s}
+  .row:hover,.row.sel{background:rgba(56,242,196,.07)}
+  .row .bar{height:28px;border-radius:2px}
+  .logo{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.93);margin-right:8px;vertical-align:-5px}
+  .logo img{width:22px;height:22px;object-fit:contain}
+  .flag{width:16px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:6px;box-shadow:0 0 0 1px rgba(255,255,255,.12)}
+  #detail .flag{width:22px;height:16px;margin-right:8px;vertical-align:0}
+  .row .cs{font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:.03em}
+  .row .al{font-size:10px;color:var(--mute);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+  .row .r{text-align:right;font-family:var(--mono);font-size:11px;line-height:1.35}
+  .row .r .d{color:var(--mute);font-size:10px}
+  .row.nopos{opacity:.5}
+  .sep{font-size:9px;letter-spacing:.2em;color:var(--mute);padding:12px 10px 4px}
+
+  /* detail */
+  #detail{position:absolute;left:16px;bottom:64px;width:290px;z-index:500;padding:16px 18px;opacity:0;transform:translateY(8px);transition:.25s;pointer-events:none}
+  #detail.on{opacity:1;transform:none}
+  #detail .top{display:flex;justify-content:space-between;align-items:baseline}
+  #detail .cs{font-family:var(--mono);font-size:24px;font-weight:700}
+  #detail .hex{font-family:var(--mono);font-size:10px;color:var(--mute)}
+  #detail .al{font-size:12px;color:var(--accent2);margin:2px 0 12px}
+  #detail .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 8px}
+  #detail .grid div label{display:block;font-size:8.5px;letter-spacing:.16em;color:var(--mute)}
+  #detail .grid div span{font-family:var(--mono);font-size:14px}
+  #detail .route{display:flex;align-items:center;gap:8px;margin:2px 0 12px;font-family:var(--mono)}
+  #detail .route .ap{flex:1;min-width:0}
+  #detail .route .ap b{display:block;font-size:17px;letter-spacing:.04em}
+  #detail .route .ap small{display:block;font-family:var(--sans);font-size:9.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #detail .route .ap.r{text-align:right}
+  #detail .route .arr{color:var(--accent);font-size:14px}
+  #detail .route .flag{width:15px;height:11px;margin-right:5px}
+  #detail .type{font-size:11px;color:var(--ink);opacity:.8;margin:-8px 0 10px}
+  #detail .sig{margin-top:12px;height:3px;background:#13212a;border-radius:2px;overflow:hidden}
+  #detail .sig i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+
+  /* legend */
+  #legend{position:absolute;left:16px;bottom:16px;z-index:500;padding:9px 14px;display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:10px;color:var(--mute)}
+  #legend .ramp{width:180px;height:6px;border-radius:3px}
+
+  @media (max-width:900px){
+    .stat:nth-child(n+3){display:none}
+    #hud{top:10px;left:10px;right:10px}
+    #brand{padding:8px 12px} #clock span{font-size:18px}
+    #detail{left:10px;bottom:52px;width:230px;padding:11px 13px}
+    #detail .cs{font-size:18px} #detail .al{margin:0 0 8px}
+    #detail .grid{gap:6px 6px} #detail .grid div span{font-size:11.5px}
+    #detail .grid div:nth-child(n+7){display:none} #detail .sig{margin-top:8px}
+    #legend{left:10px;bottom:10px;padding:6px 10px} #legend .ramp{width:90px}
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<canvas id="fx"></canvas>
+<div id="vignette"></div>
+<div id="scan"></div>
+
+<div id="hud">
+  <div id="brand" class="glass"><div class="dot"></div><div><b>SKYLIGHT</b><small>ZERO 2W · 1090 MHz ES</small></div></div>
+  <div class="stats glass">
+    <div class="stat"><label>Tracked</label><span id="sTr">–</span></div>
+    <div class="stat"><label>Positioned</label><span id="sPos">–</span></div>
+    <div class="stat"><label>Msg rate</label><span id="sMsg">–<em>/s</em></span></div>
+    <div class="stat"><label>Max range</label><span id="sMax">–<em>km</em></span></div>
+    <div class="stat"><label>Feed</label><span id="sFeed" style="color:var(--accent)">–</span></div>
+  </div>
+  <div id="clock" class="glass"><span id="clk">--:--:--</span><label id="clkd">JST</label></div>
+</div>
+
+
+<div id="detail" class="glass"></div>
+
+<div id="legend" class="glass"><span>ALT</span><div class="ramp" id="ramp"></div><span>0</span><span>FL200</span><span>FL400</span></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ---- 2026-11-25 12:10 JST, Zero 2 W で60秒受信した readsb の aircraft.json ----
+let HOME = {lat:34.24, lon:135.15};
+const RAW = [
+ ["750561","AXM170",7775,261.8,36.3,34.308105,134.909979,"2634",504,-16.7],
+ ["3c4594","BOX592",36000,344.5,241.95,34.032394,134.905327,"3741",311,-17.5],
+ ["781b13","CCA929",39000,652.6,81.27,33.685043,136.199584,"4401",272,-19.8],
+ ["a82aa0","UPS108",30000,367.8,252.6,34.721466,135.649314,"3145",257,-14.6],
+ ["782151","CES272",32025,326.1,252.51,34.702692,135.577068,"7020",208,-12.8],
+ ["872f7e","ANA841",37975,406.8,191.92,33.653451,136.354237,"3642",196,-22.1],
+ ["84c236","",9875,null,null,null,null,"3454",182,-20.6],
+ ["86d334","ANA282",18250,498.9,96.21,33.748976,135.550518,"2426",159,-19.3],
+ ["861bca","ANA664",37000,607.6,75.8,34.416412,136.376486,"4747",146,-19.2],
+ ["86e0be","",15700,null,null,null,null,"3303",107,-16.8],
+ ["a3e08d","UPS104",29100,363.2,217.28,33.803833,136.121783,"3215",96,-20.2],
+ ["86d9b0","ANA965",32000,373.8,254.96,34.793747,134.794399,"6175",88,-21.5],
+ ["851826","JAL478",31275,563.5,94.17,34.90673,135.776653,"2143",88,-18.9],
+ ["846def","NCA225",40000,357.8,254.6,34.911152,136.197109,"3111",88,-18.8],
+ ["868089","",38000,335.1,211.08,34.12468,136.591953,"2352",80,-21.5],
+ ["780f35","DKH1505",5375,211.4,49.6,null,null,"4426",77,-19.9],
+ ["86d2cc","",33000,653.9,93.07,33.478638,135.084924,"4750",73,-21.0],
+ ["89909c","EVA189",38000,335.9,242.14,33.575226,134.801349,"3640",71,-20.9],
+ ["84bbdf","APJ102",7200,236.0,36.38,34.440216,135.028587,"3363",65,-20.0],
+ ["780971","CCA181",38975,586.4,111.93,35.048063,135.731735,"0045",63,-20.7],
+ ["8991d7","SJX314",35000,605.2,83.26,null,null,"6264",34,-23.2],
+ ["780a6a","",37000,593.0,83.32,null,null,"3557",34,-23.0],
+ ["840d81","",26000,340.0,221.66,null,null,"1755",29,-18.6],
+ ["846bb6","",23950,362.5,260.95,null,null,null,18,-22.7],
+ ["872863","APJ705",null,null,null,null,null,null,11,-24.1],
+ ["781bf4","",null,341.9,253.0,null,null,"6125",10,-22.1],
+ ["a4418d","",null,424.9,154.34,null,null,null,6,-23.0],
+];
+const AIRLINE = {AXM:"AirAsia",BOX:"AeroLogic · Cargo",CCA:"Air China",UPS:"UPS Airlines · Cargo",CES:"China Eastern",
+  ANA:"全日本空輸 ANA",JAL:"日本航空 JAL",NCA:"日本貨物航空 NCA",DKH:"Juneyao Air",EVA:"EVA Air",APJ:"Peach Aviation",SJX:"STARLUX",
+  SKY:"スカイマーク",ADO:"AIRDO",SNJ:"ソラシドエア",SFJ:"スターフライヤー",JJP:"ジェットスター・ジャパン",IBX:"IBEXエアラインズ",
+  FDA:"フジドリームエアラインズ",JTA:"日本トランスオーシャン航空",ORC:"オリエンタルエアブリッジ",AMX:"Aeromexico",
+  KAL:"Korean Air",AAR:"Asiana",JNA:"Jin Air",TWB:"T'way Air",ESR:"Eastar Jet",JJA:"Jeju Air",ABL:"Air Busan",
+  CPA:"Cathay Pacific",HKE:"HK Express",HGB:"Greater Bay Airlines",CRK:"Hong Kong Airlines",CAL:"China Airlines",TTW:"Tigerair Taiwan",
+  CSN:"China Southern",CHH:"Hainan Airlines",CSZ:"Shenzhen Airlines",CQH:"Spring Airlines",CXA:"Xiamen Airlines",CSH:"Shanghai Airlines",
+  SIA:"Singapore Airlines",TGW:"Scoot",THA:"Thai Airways",VJC:"VietJet",HVN:"Vietnam Airlines",PAL:"Philippine Airlines",CEB:"Cebu Pacific",
+  QFA:"Qantas",JST:"Jetstar",AFR:"Air France",DLH:"Lufthansa",BAW:"British Airways",FIN:"Finnair",KLM:"KLM",UAE:"Emirates",QTR:"Qatar Airways",
+  UAL:"United",DAL:"Delta",AAL:"American",FDX:"FedEx · Cargo",GTI:"Atlas Air · Cargo",CLX:"Cargolux",ACA:"Air Canada",MGL:"MIAT Mongolian",
+  JAC:"日本エアコミューター",AJX:"ANA Wings",JAR:"J-AIR",HAC:"北海道エアシステム"};
+
+// ---- geo helpers ----
+const R=6371, rad=d=>d*Math.PI/180, deg=r=>r*180/Math.PI;
+function distBrg(la,lo){
+  const p1=rad(HOME.lat),p2=rad(la),dl=rad(lo-HOME.lon);
+  const a=Math.sin((p2-p1)/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;
+  const d=2*R*Math.asin(Math.sqrt(a));
+  const b=(deg(Math.atan2(Math.sin(dl)*Math.cos(p2),Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl)))+360)%360;
+  return [d,b];
+}
+function dest(la,lo,brg,km){
+  const d=km/R,b=rad(brg),p1=rad(la),l1=rad(lo);
+  const p2=Math.asin(Math.sin(p1)*Math.cos(d)+Math.cos(p1)*Math.sin(d)*Math.cos(b));
+  const l2=l1+Math.atan2(Math.sin(b)*Math.sin(d)*Math.cos(p1),Math.cos(d)-Math.sin(p1)*Math.sin(p2));
+  return [deg(p2),deg(l2)];
+}
+// altitude → colour (amber → mint → cyan → violet)
+function altHue(ft){ if(ft==null) return 210;
+  const s=[[0,38],[10000,95],[20000,160],[32000,195],[42000,265]];
+  for(let i=1;i<s.length;i++) if(ft<=s[i][0]){const t=(ft-s[i-1][0])/(s[i][0]-s[i-1][0]);return s[i-1][1]+t*(s[i][1]-s[i-1][1]);}
+  return 265;}
+const altCol=(ft,a=1)=>ft==null?`hsla(210,10%,60%,${a})`:`hsla(${altHue(ft)},95%,62%,${a})`;
+document.getElementById('ramp').style.background=
+  `linear-gradient(90deg,${[0,8000,16000,24000,32000,40000].map(f=>altCol(f)).join(',')})`;
+
+// ---- 国籍: ICAO 24bit アドレスの国別割り当てブロック ----
+const ICAO_CC=[[0x840000,0x87FFFF,'jp','日本'],[0x780000,0x7BFFFF,'cn','中国'],[0x899000,0x8993FF,'tw','台湾'],
+ [0x718000,0x71FFFF,'kr','韓国'],[0x720000,0x727FFF,'kp','北朝鮮'],[0xA00000,0xAFFFFF,'us','アメリカ'],
+ [0x3C0000,0x3FFFFF,'de','ドイツ'],[0x750000,0x757FFF,'my','マレーシア'],[0x758000,0x75FFFF,'ph','フィリピン'],
+ [0x880000,0x887FFF,'th','タイ'],[0x888000,0x88FFFF,'vn','ベトナム'],[0x768000,0x76FFFF,'sg','シンガポール'],
+ [0x8A0000,0x8A7FFF,'id','インドネシア'],[0x7C0000,0x7FFFFF,'au','オーストラリア'],[0x800000,0x83FFFF,'in','インド'],
+ [0x400000,0x43FFFF,'gb','イギリス'],[0x380000,0x3BFFFF,'fr','フランス'],[0x100000,0x1FFFFF,'ru','ロシア'],
+ [0xC00000,0xC3FFFF,'ca','カナダ'],[0x480000,0x487FFF,'nl','オランダ'],[0x896000,0x896FFF,'ae','アラブ首長国連邦'],
+ [0x06A000,0x06A3FF,'qa','カタール'],[0x682000,0x682FFF,'mn','モンゴル'],[0xC80000,0xC87FFF,'nz','ニュージーランド'],
+ [0x4B8000,0x4BFFFF,'tr','トルコ'],[0x4B0000,0x4B7FFF,'ch','スイス'],[0x4CA000,0x4CAFFF,'ie','アイルランド']];
+function country(hex){const v=parseInt(hex,16);for(const c of ICAO_CC) if(v>=c[0]&&v<=c[1]) return {cc:c[2],name:c[3]};return null;}
+const FLAG_IMG={};
+function flagImg(cc){if(!FLAG_IMG[cc]){const i=new Image();i.src='flags/'+cc+'.svg';FLAG_IMG[cc]=i;}return FLAG_IMG[cc];}
+// エアラインのロゴ（logos/{ICAO3}.png、Jxck-S/airline-logos 由来）。なければ国旗
+const LOGO_IMG={};
+function logoImg(code){ if(!(code in LOGO_IMG)){const i=new Image();i.onerror=()=>{LOGO_IMG[code]=null;};i.src='logos/'+code+'.png';LOGO_IMG[code]=i;} return LOGO_IMG[code]; }
+const airCode=a=>a.named&&/^[A-Z]{3}\d/.test(a.cs)?a.cs.slice(0,3):null;
+function logoOk(a){const c=airCode(a);if(!c)return null;const i=logoImg(c);return i&&i.complete&&i.naturalWidth?i:null;}
+const logoTag=a=>{const i=logoOk(a);return i?`<span class="logo"><img src="${i.src}" alt=""></span>`:flagTag(a);};
+const flagTag=a=>a.ctry?`<img class="flag" src="flags/${a.ctry.cc}.svg" alt="${a.ctry.name}" title="${a.ctry.name}">`:'';
+
+// ---- 出発地・目的地・機種: adsbdb（キー不要・CORS可）をブラウザから引き、localStorage に保存 ----
+const ENR=JSON.parse(localStorage.getItem('skylight-enr')||'{}');const ENRQ=[];let enrBusy=false;
+function saveEnr(){try{localStorage.setItem('skylight-enr',JSON.stringify(ENR));}catch(e){}}
+function want(key,url,pick){ if(key in ENR||ENRQ.some(q=>q.key===key)) return; ENRQ.push({key,url,pick}); pump(); }
+async function pump(){ if(enrBusy||!ENRQ.length) return; enrBusy=true; const q=ENRQ.shift();
+  try{const r=await fetch(q.url);ENR[q.key]=r.ok?q.pick((await r.json()).response):null;}catch(e){ENR[q.key]=undefined;delete ENR[q.key];}
+  saveEnr(); if(sel) select(sel,true); setTimeout(()=>{enrBusy=false;pump();},350); }
+function enrich(a){
+  if(a.named) want('cs:'+a.cs,'https://api.adsbdb.com/v0/callsign/'+a.cs,r=>{const f=r&&r.flightroute;if(!f)return null;
+    const ap=x=>({iata:x.iata_code||x.icao_code,cc:(x.country_iso_name||'').toLowerCase(),name:x.municipality||x.name});
+    return {o:ap(f.origin),d:ap(f.destination),airline:f.airline&&f.airline.name};});
+  want('ac:'+a.hex,'https://api.adsbdb.com/v0/aircraft/'+a.hex,r=>{const x=r&&r.aircraft;if(!x)return null;
+    return {t:x.icao_type,full:(x.manufacturer?x.manufacturer+' ':'')+x.type,reg:x.registration,photo:x.url_photo_thumbnail};});
+  a.route=ENR['cs:'+a.cs]||null; a.ac=ENR['ac:'+a.hex]||null;
+}
+// ICAO 機種コード → 短い表記（A350, B777 など）
+function shortType(t){ if(!t) return null;
+  const M={A359:'A350',A35K:'A350',A388:'A380',A332:'A330',A333:'A330',A338:'A330neo',A339:'A330neo',A20N:'A320neo',A21N:'A321neo',A19N:'A319neo',
+    A318:'A318',A319:'A319',A320:'A320',A321:'A321',B77W:'B777',B772:'B777',B773:'B777',B77L:'B777',B778:'B777X',B779:'B777X',
+    B788:'B787',B789:'B787',B78X:'B787',B744:'B747',B748:'B747',B74F:'B747',B763:'B767',B764:'B767',B762:'B767',B752:'B757',B753:'B757',
+    B736:'B737',B737:'B737',B738:'B737',B739:'B737',B37M:'B737MAX',B38M:'B737MAX',B39M:'B737MAX',DH8D:'Q400',AT76:'ATR72',AT75:'ATR72',AT45:'ATR42',
+    E170:'E170',E175:'E175',E190:'E190',E195:'E195',E290:'E190-E2',E295:'E195-E2',CRJ7:'CRJ700',CRJ9:'CRJ900',BCS3:'A220',BCS1:'A220',MD11:'MD-11'};
+  return M[t]||t; }
+
+// ---- データ: readsb の data/aircraft.json を1秒ごとに読む。読めなければ埋め込みスナップショット ----
+let AC=[],POS=[],LIVE=false,lastMsgs=null,lastNow=null;
+const TRAIL={},PREV={};
+function ingest(list){
+  const seen=new Set();
+  AC=list.map(o=>{
+    seen.add(o.hex);const p=PREV[o.hex];if(p) o.glow=p.glow;else o.glow=0;
+    o.ctry=country(o.hex);enrich(o);
+    o.al=o.named?(AIRLINE[o.cs.slice(0,3)]||''):'ICAO '+o.hex.toUpperCase();
+    if(o.ctry) o.al=(o.al?o.al+' · ':'')+o.ctry.name;
+    if(o.lat!=null){[o.dist,o.brg]=distBrg(o.lat,o.lon);
+      const tr=TRAIL[o.hex]||(TRAIL[o.hex]=[]);const last=tr[tr.length-1];
+      if(!last||last[0]!==o.lat||last[1]!==o.lon){tr.push([o.lat,o.lon,o.alt]);if(tr.length>180)tr.shift();}}
+    PREV[o.hex]=o;return o;});
+  for(const h in TRAIL) if(!seen.has(h)) delete TRAIL[h];
+  POS=AC.filter(a=>a.lat!=null);
+  if(sel) sel=AC.find(a=>a.hex===sel.hex)||null;
+  document.getElementById('sTr').textContent=AC.length;
+  document.getElementById('sPos').textContent=POS.length;
+  document.getElementById('sMax').innerHTML=(POS.length?Math.round(Math.max(...POS.map(a=>a.dist))):'–')+'<em>km</em>';
+  renderList(); if(sel) select(sel,true);
+}
+function fromSnapshot(){
+  ingest(RAW.map(r=>({hex:r[0],cs:r[1]||r[0].toUpperCase(),named:!!r[1],alt:r[2],gs:r[3],trk:r[4],lat:r[5],lon:r[6],sq:r[7],msg:r[8],rssi:r[9]})));
+  document.getElementById('sFeed').innerHTML='SNAP';document.getElementById('sFeed').style.color='var(--warn)';
+  document.getElementById('sMsg').innerHTML='55<em>/s</em>';
+  document.getElementById('clk').textContent='12:10:27';document.getElementById('clkd').textContent='JST · 2026-11-25 · 記録';
+}
+async function poll(){
+  try{
+    const r=await fetch('data/aircraft.json',{cache:'no-store'});if(!r.ok) throw 0;const d=await r.json();
+    if(!LIVE){LIVE=true;try{const rc=await (await fetch('data/receiver.json',{cache:'no-store'})).json();
+      if(rc.lat){HOME={lat:rc.lat,lon:rc.lon};fit();}}catch(e){}}
+    ingest(d.aircraft.filter(a=>(a.seen??0)<60).map(a=>{const pos=a.lat!=null&&(a.seen_pos??0)<60;
+      const cs=(a.flight||'').trim();
+      return {hex:a.hex.replace('~',''),cs:cs||a.hex.toUpperCase(),named:!!cs,alt:typeof a.alt_baro==='number'?a.alt_baro:null,
+        gs:a.gs??null,trk:a.track??null,lat:pos?a.lat:null,lon:pos?a.lon:null,sq:a.squawk??null,msg:a.messages,rssi:a.rssi};}));
+    if(lastMsgs!=null&&d.now>lastNow) document.getElementById('sMsg').innerHTML=Math.round((d.messages-lastMsgs)/(d.now-lastNow))+'<em>/s</em>';
+    lastMsgs=d.messages;lastNow=d.now;
+    const f=document.getElementById('sFeed');f.innerHTML='LIVE';f.style.color='var(--accent)';
+    const t=new Date(d.now*1000);document.getElementById('clk').textContent=t.toLocaleTimeString('ja-JP',{hour12:false});
+    document.getElementById('clkd').textContent='JST · '+t.toLocaleDateString('sv-SE');
+  }catch(e){ if(LIVE){const f=document.getElementById('sFeed');f.innerHTML='LOST';f.style.color='#ff6b6b';} else if(!AC.length) fromSnapshot(); }
+  setTimeout(poll,1000);
+}
+
+// ---- map ----
+const map=L.map('map',{zoomControl:false,minZoom:5,maxZoom:11,attributionControl:true,zoomSnap:.25}).setView([HOME.lat,HOME.lon],8);
+// 国土地理院 淡色地図 z5-9（関西周辺だけ同梱）を反転フィルタでダーク化
+L.tileLayer('tiles/{z}/{x}/{y}.png',{minZoom:5,maxNativeZoom:9,maxZoom:11,bounds:[[32.2,132.3],[36.3,138.0]],
+  attribution:'<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院</a>'}).addTo(map);
+function fit(){
+  const n=dest(HOME.lat,HOME.lon,0,140),s=dest(HOME.lat,HOME.lon,180,140);
+  const w=dest(HOME.lat,HOME.lon,270,140),e=dest(HOME.lat,HOME.lon,90,140);
+  map.fitBounds([[s[0],w[1]],[n[0],e[1]]],{paddingTopLeft:[16,84],paddingBottomRight:[16,16]});
+}
+fit();
+
+// ---- canvas fx ----
+const cv=document.getElementById('fx'),cx=cv.getContext('2d');let DPR=1,W=0,H=0;
+function resize(){DPR=window.devicePixelRatio||1;W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;cv.style.width=W+'px';cv.style.height=H+'px';}
+addEventListener('resize',()=>{resize();fit();});resize();
+const pt=(la,lo)=>map.latLngToContainerPoint([la,lo]);
+const pxPerKm=()=>{const p=dest(HOME.lat,HOME.lon,90,100);return (pt(p[0],p[1]).x-pt(HOME.lat,HOME.lon).x)/100;};
+
+let sel=null;const PERIOD=4200;
+const RINGS=[25,50,100,150];
+
+function plane(x,y,hdg,col,s){
+  cx.save();cx.translate(x,y);cx.rotate(rad(hdg));cx.scale(s,s);
+  cx.beginPath();
+  cx.moveTo(0,-9);cx.lineTo(1.4,-5.5);cx.lineTo(1.4,-1.5);cx.lineTo(8,2.5);cx.lineTo(8,4);cx.lineTo(1.4,2);
+  cx.lineTo(1,6.5);cx.lineTo(3.4,8.3);cx.lineTo(3.4,9.4);cx.lineTo(0,8.6);cx.lineTo(-3.4,9.4);cx.lineTo(-3.4,8.3);
+  cx.lineTo(-1,6.5);cx.lineTo(-1.4,2);cx.lineTo(-8,4);cx.lineTo(-8,2.5);cx.lineTo(-1.4,-1.5);cx.lineTo(-1.4,-5.5);cx.closePath();
+  cx.fillStyle=col;cx.fill();cx.restore();
+}
+
+// ラベルの重なり回避: 選択機→近い順に4方向を試し、どこにも置けなければ省略
+function placeLabels(ls){
+  const c=pt(HOME.lat,HOME.lon),R=150*pxPerKm();
+  const boxes=ls.map(l=>({x:l.p.x-9,y:l.p.y-9,w:18,h:18}));
+  boxes.push({x:c.x-12,y:c.y-12,w:70,h:34});
+  [0,90,180,270].forEach(b=>{const a=rad(b-90);boxes.push({x:c.x+Math.cos(a)*(R+13)-8,y:c.y+Math.sin(a)*(R+13)-8,w:16,h:16});});
+  const hit=b=>boxes.some(o=>b.x<o.x+o.w&&b.x+b.w>o.x&&b.y<o.y+o.h&&b.y+b.h>o.y);
+  ls.sort((u,v)=>(v.isSel-u.isSel)||(u.a.dist-v.a.dist));
+  ls.forEach(({a,p,isSel})=>{
+    const fl=a.alt==null?'---':a.alt>=10000?'FL'+String(Math.round(a.alt/100)).padStart(3,'0'):a.alt+'ft';
+    const l3=fl+'  '+(a.gs!=null?Math.round(a.gs)+'kt':'');const lg=logoOk(a),fw=lg?18:(a.ctry?17:0);
+    const ty=shortType(a.ac&&a.ac.t),rt=a.route;
+    cx.font='500 9px JetBrains Mono, monospace';const tyW=ty?cx.measureText(ty).width+6:0;
+    const rtW=rt?cx.measureText(rt.o.iata+' → '+rt.d.iata).width+26:0;
+    cx.font='400 9.5px JetBrains Mono, monospace';
+    const w=Math.max(cx.measureText(l3).width,a.cs.length*7+fw+tyW,rtW)+4,h=rt?38:26;
+    const cand=[[12,-h/2-4],[12,-6],[12,-h+6],[-12-w,-h/2-4],[-12-w,-6],[-12-w,-h+6],[-w/2,12],[-w/2,-14-h]];
+    let pos=null;for(const [dx,dy] of cand){const b={x:p.x+dx,y:p.y+dy,w,h};if(!hit(b)){pos=b;break;}}
+    if(!pos){if(!isSel)return;pos={x:p.x+12,y:p.y-17,w,h};}
+    boxes.push(pos);
+    const al=isSel?1:.55+a.glow*.45;
+    if(lg){cx.globalAlpha=Math.min(1,al+.15);cx.fillStyle='rgba(255,255,255,.93)';cx.beginPath();
+      cx.roundRect?cx.roundRect(pos.x+1,pos.y,15,15,3.5):cx.rect(pos.x+1,pos.y,15,15);cx.fill();
+      cx.drawImage(lg,pos.x+2.5,pos.y+1.5,12,12);cx.globalAlpha=1;}
+    else if(a.ctry){const im=flagImg(a.ctry.cc);if(im.complete&&im.naturalWidth){cx.globalAlpha=Math.min(1,al+.15);cx.drawImage(im,pos.x+2,pos.y+2,14,10.5);cx.globalAlpha=1;}}
+    cx.font='700 11px JetBrains Mono, monospace';cx.fillStyle=`rgba(235,245,248,${al})`;cx.fillText(a.cs,pos.x+2+fw,pos.y+11);
+    if(ty){const x0=pos.x+2+fw+cx.measureText(a.cs).width+5;cx.font='500 9px JetBrains Mono, monospace';
+      cx.fillStyle=`rgba(122,215,255,${al*.95})`;cx.fillText(ty,x0,pos.y+11);}
+    let y=pos.y+23;
+    if(rt){let x=pos.x+2;cx.font='500 9px JetBrains Mono, monospace';cx.fillStyle=`rgba(200,215,222,${al*.9})`;
+      const fl1=rt.o.cc&&flagImg(rt.o.cc),fl2=rt.d.cc&&flagImg(rt.d.cc);
+      if(fl1&&fl1.complete&&fl1.naturalWidth){cx.globalAlpha=al;cx.drawImage(fl1,x,y-7.5,10,7.5);cx.globalAlpha=1;} x+=13;
+      cx.fillText(rt.o.iata,x,y);x+=cx.measureText(rt.o.iata).width;
+      cx.fillStyle=`rgba(56,242,196,${al})`;cx.fillText(' → ',x,y);x+=cx.measureText(' → ').width;
+      if(fl2&&fl2.complete&&fl2.naturalWidth){cx.globalAlpha=al;cx.drawImage(fl2,x,y-7.5,10,7.5);cx.globalAlpha=1;} x+=13;
+      cx.fillStyle=`rgba(200,215,222,${al*.9})`;cx.fillText(rt.d.iata,x,y);y+=12;}
+    cx.font='400 9.5px JetBrains Mono, monospace';cx.fillStyle=altCol(a.alt,al);cx.fillText(l3,pos.x+2,y);
+  });
+}
+
+function draw(t){
+  cx.setTransform(DPR,0,0,DPR,0,0);cx.clearRect(0,0,W,H);
+  const c=pt(HOME.lat,HOME.lon),k=pxPerKm();
+  const sweep=((t%PERIOD)/PERIOD)*360; // bearing, clockwise from N
+  const sw=rad(sweep-90);
+  const maxR=150*k;
+
+  // disc tint
+  const g=cx.createRadialGradient(c.x,c.y,0,c.x,c.y,maxR);
+  g.addColorStop(0,'rgba(56,242,196,.05)');g.addColorStop(1,'rgba(56,242,196,.012)');
+  cx.fillStyle=g;cx.beginPath();cx.arc(c.x,c.y,maxR,0,7);cx.fill();
+
+  // sweep wedge (conic)
+  if(cx.createConicGradient){
+    const cg=cx.createConicGradient(sw-rad(70),c.x,c.y);
+    cg.addColorStop(0,'rgba(56,242,196,0)');cg.addColorStop(70/360,'rgba(56,242,196,.22)');cg.addColorStop(70/360+.0001,'rgba(56,242,196,0)');cg.addColorStop(1,'rgba(56,242,196,0)');
+    cx.fillStyle=cg;cx.beginPath();cx.moveTo(c.x,c.y);cx.arc(c.x,c.y,maxR,sw-rad(70),sw);cx.closePath();cx.fill();
+  }
+  cx.strokeStyle='rgba(120,255,220,.85)';cx.lineWidth=1.4;cx.shadowColor='#38f2c4';cx.shadowBlur=12;
+  cx.beginPath();cx.moveTo(c.x,c.y);cx.lineTo(c.x+Math.cos(sw)*maxR,c.y+Math.sin(sw)*maxR);cx.stroke();cx.shadowBlur=0;
+
+  // rings
+  cx.font='500 10px JetBrains Mono, monospace';cx.textAlign='left';
+  RINGS.forEach((km,i)=>{
+    cx.strokeStyle=i===RINGS.length-1?'rgba(120,230,210,.35)':'rgba(120,230,210,.16)';
+    cx.lineWidth=1;cx.setLineDash(i===RINGS.length-1?[]:[2,5]);
+    cx.beginPath();cx.arc(c.x,c.y,km*k,0,7);cx.stroke();cx.setLineDash([]);
+    const a=rad(-90+163);cx.fillStyle='rgba(140,220,205,.6)';
+    cx.fillText(km+' km',c.x+Math.cos(a)*km*k+4,c.y+Math.sin(a)*km*k-3);
+  });
+  // bearing ticks
+  for(let b=0;b<360;b+=5){
+    const a=rad(b-90),l=b%30===0?10:4;
+    cx.strokeStyle=b%30===0?'rgba(140,240,215,.55)':'rgba(140,240,215,.22)';
+    cx.beginPath();cx.moveTo(c.x+Math.cos(a)*maxR,c.y+Math.sin(a)*maxR);cx.lineTo(c.x+Math.cos(a)*(maxR-l),c.y+Math.sin(a)*(maxR-l));cx.stroke();
+    if(b%30===0){cx.fillStyle=b%90===0?'rgba(200,255,240,.9)':'rgba(140,220,205,.5)';cx.textAlign='center';cx.textBaseline='middle';
+      const lab=b===0?'N':b===90?'E':b===180?'S':b===270?'W':String(b).padStart(3,'0');
+      cx.font=(b%90===0?'700 11px ':'400 9px ')+'JetBrains Mono, monospace';
+      cx.fillText(lab,c.x+Math.cos(a)*(maxR+13),c.y+Math.sin(a)*(maxR+13));}
+  }
+  cx.textAlign='left';cx.textBaseline='alphabetic';
+  // crosshair
+  cx.strokeStyle='rgba(120,230,210,.08)';cx.beginPath();
+  cx.moveTo(c.x-maxR,c.y);cx.lineTo(c.x+maxR,c.y);cx.moveTo(c.x,c.y-maxR);cx.lineTo(c.x,c.y+maxR);cx.stroke();
+
+  // aircraft
+  const labels=[];
+  POS.forEach(a=>{
+    const p=pt(a.lat,a.lon);
+    let diff=(sweep-a.brg+360)%360; if(diff<6) a.glow=1; else a.glow=Math.max(0,1-diff/300);
+    const col=altCol(a.alt),isSel=sel===a;
+    // trail
+    const tr=TRAIL[a.hex];if(tr&&tr.length>1){cx.lineWidth=1.6;
+      for(let i=1;i<tr.length;i++){const u=pt(tr[i-1][0],tr[i-1][1]),v=pt(tr[i][0],tr[i][1]);
+        cx.strokeStyle=altCol(tr[i][2],.12+.5*i/tr.length);cx.beginPath();cx.moveTo(u.x,u.y);cx.lineTo(v.x,v.y);cx.stroke();}
+      const u=pt(tr[tr.length-1][0],tr[tr.length-1][1]);cx.strokeStyle=altCol(a.alt,.6);cx.beginPath();cx.moveTo(u.x,u.y);cx.lineTo(p.x,p.y);cx.stroke();}
+    // 1-minute leader
+    if(a.gs&&a.trk!=null){const q=dest(a.lat,a.lon,a.trk,a.gs*1.852/60),e=pt(q[0],q[1]);
+      const lg=cx.createLinearGradient(p.x,p.y,e.x,e.y);lg.addColorStop(0,altCol(a.alt,.7));lg.addColorStop(1,altCol(a.alt,0));
+      cx.strokeStyle=lg;cx.lineWidth=1.5;cx.beginPath();cx.moveTo(p.x,p.y);cx.lineTo(e.x,e.y);cx.stroke();}
+    // glow ping
+    const gr=10+a.glow*14;const rg=cx.createRadialGradient(p.x,p.y,0,p.x,p.y,gr);
+    rg.addColorStop(0,altCol(a.alt,.15+a.glow*.45));rg.addColorStop(1,altCol(a.alt,0));
+    cx.fillStyle=rg;cx.beginPath();cx.arc(p.x,p.y,gr,0,7);cx.fill();
+    if(diff<40){cx.strokeStyle=altCol(a.alt,(1-diff/40)*.7);cx.lineWidth=1;cx.beginPath();cx.arc(p.x,p.y,8+diff*.6,0,7);cx.stroke();}
+    cx.shadowColor=col;cx.shadowBlur=8+a.glow*10;
+    plane(p.x,p.y,a.trk??0,altCol(a.alt,.55+a.glow*.45),isSel?1.35:1.05);cx.shadowBlur=0;
+    if(isSel){cx.strokeStyle='rgba(255,255,255,.8)';cx.lineWidth=1;const s=16;
+      [[-1,-1],[1,-1],[1,1],[-1,1]].forEach(([dx,dy])=>{cx.beginPath();cx.moveTo(p.x+dx*s,p.y+dy*(s-5));cx.lineTo(p.x+dx*s,p.y+dy*s);cx.lineTo(p.x+dx*(s-5),p.y+dy*s);cx.stroke();});}
+    labels.push({a,p,isSel});
+  });
+  placeLabels(labels);
+
+  // home
+  const pr=(t%2000)/2000;
+  cx.strokeStyle=`rgba(56,242,196,${1-pr})`;cx.lineWidth=1.5;cx.beginPath();cx.arc(c.x,c.y,6+pr*22,0,7);cx.stroke();
+  cx.fillStyle='#38f2c4';cx.shadowColor='#38f2c4';cx.shadowBlur=14;cx.beginPath();cx.arc(c.x,c.y,4.5,0,7);cx.fill();cx.shadowBlur=0;
+  cx.fillStyle='#04120e';cx.beginPath();cx.arc(c.x,c.y,1.6,0,7);cx.fill();
+  cx.font='600 9px Inter, sans-serif';cx.fillStyle='rgba(56,242,196,.9)';cx.fillText('ZERO 2W',c.x+9,c.y+16);
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ---- list & detail ----
+function renderList(){}
+map.on('click',e=>{const p=e.containerPoint;let best=null,bd=28;
+  POS.forEach(a=>{const q=pt(a.lat,a.lon),d=Math.hypot(q.x-p.x,q.y-p.y);if(d<bd){bd=d;best=a;}});select(best);});
+
+function select(a,quiet){
+  sel=a;document.body.classList.toggle('has-sel',!!a);
+  const d=document.getElementById('detail');if(!a){d.classList.remove('on');return;}
+  const v=(x,u='')=>x==null?'—':x+u;
+  d.innerHTML=`<div class="top"><div class="cs" style="color:${altCol(a.alt)}">${logoTag(a)}${a.cs}</div><div class="hex">${a.hex.toUpperCase()}</div></div>
+   <div class="al">${(a.route&&a.route.airline)||a.al||'—'}</div>
+   ${a.ac&&a.ac.full?`<div class="type">${a.ac.full}${a.ac.reg?' · '+a.ac.reg:''}</div>`:''}
+   ${a.route?`<div class="route"><div class="ap"><b>${a.route.o.cc?`<img class="flag" src="flags/${a.route.o.cc}.svg">`:''}${a.route.o.iata}</b><small>${a.route.o.name}</small></div>
+     <div class="arr">→</div><div class="ap r"><b>${a.route.d.cc?`<img class="flag" src="flags/${a.route.d.cc}.svg">`:''}${a.route.d.iata}</b><small>${a.route.d.name}</small></div></div>`:''}
+   <div class="grid">
+    <div><label>ALTITUDE</label><span>${v(a.alt?.toLocaleString(),' ft')}</span></div>
+    <div><label>GND SPD</label><span>${v(a.gs&&Math.round(a.gs),' kt')}</span></div>
+    <div><label>TRACK</label><span>${v(a.trk!=null?Math.round(a.trk):null,'°')}</span></div>
+    <div><label>RANGE</label><span>${v(a.dist&&a.dist.toFixed(1),' km')}</span></div>
+    <div><label>BEARING</label><span>${v(a.brg!=null?String(Math.round(a.brg)).padStart(3,'0'):null,'°')}</span></div>
+    <div><label>SQUAWK</label><span>${v(a.sq)}</span></div>
+    <div><label>MSGS</label><span>${a.msg}</span></div>
+    <div><label>RSSI</label><span>${v(a.rssi!=null?a.rssi.toFixed(1):null,' dB')}</span></div>
+   </div><div class="sig"><i style="width:${Math.max(5,Math.min(100,(a.rssi+30)/20*100))}%"></i></div>`;
+  d.classList.add('on');
+  if(!quiet&&a.lat!=null&&!map.getBounds().pad(-.1).contains([a.lat,a.lon])) map.panTo([a.lat,a.lon],{animate:true,duration:.6});
+}
+poll();
+setTimeout(()=>{if(!sel&&POS.length) select([...POS].sort((a,b)=>a.dist-b.dist)[0]);},1500);
+</script>
+</body>
+</html>
